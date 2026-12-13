@@ -30,15 +30,19 @@ function win_title() {
 }
 
 function precmd() {
+  # clean up the terminal state
+  stty sane ; print -nr "${_ESC}[?1000l${_ESC}[?1001l${_ESC}[?1002l${_ESC}[?1003l${_ESC}[?1004l${_ESC}[?2001l${_ESC}[?2002l${_ESC}[?2003l${_ESC}[?9l${_ESC}[0m${_ESC}[2K"
+  # change window title to current working directory
   win_title "$(print -P '%~')"
-  stty sane ; print -nr "${_ESC}[?1000l${_ESC}[?9l${_ESC}[0m${_ESC}[2K"
 }
 
 function preexec() {
+  # clean up the terminal state
+  print -nr "${_ESC}[0m${_ESC}[2K"
+  # change window title to current command line
   local cmdline="$2"
   [[ "$cmdline" == "fg" ]] && cmdline="${jobtexts[%+]}"
   win_title "$cmdline"
-  print -nr "${_ESC}[0m${_ESC}[2K"
 }
 
 function githead() {
@@ -63,10 +67,12 @@ function githead() {
   return 0
 }
 
-SCROLLBACK_PROMPT="%K{20}%*%v %2~$ %B%F{white}"
-SCROLLBACK_PS2="%K{20}${PS2} %BF{white}"
-SCROLLBACK_PS3="%K{20}${PS3} %BF{white}"
-SCROLLBACK_PS4="%K{20}${PS4} %BF{white}"
+# Redraw prompt before issuing commands
+#SCROLLBACK_PROMPT="%F{23}%K{white}%S%*%v%s%K{17}%F{white} %B%2~$ %b%{${_ESC}[3m%}"
+SCROLLBACK_PROMPT="%F{23}🭮%K{white}%S%*%v%s%K{17}🭬%F{white} %B%2~$ %b%{${_ESC}[3m%}"
+SCROLLBACK_PS2="%K{17}%B${PS2} %b"
+SCROLLBACK_PS3="%K{17}%B${PS3} %b"
+SCROLLBACK_PS4="%K{17}%B${PS4} %b"
 function set-scrollback-prompt() {
     psvar[1]="$(githead .)"
     PROMPT="$SCROLLBACK_PROMPT" \
@@ -141,11 +147,12 @@ a fixup for that.
 This in `precmd()`:
 
 ```zsh
-  stty sane ; print -nr "${_ESC}[?1000l${_ESC}[?9l${_ESC}[0m${_ESC}[2K"
+  stty sane ; print -nr "${_ESC}[?1000l${_ESC}[?1001l${_ESC}[?1002l${_ESC}[?1003l${_ESC}[?1004l${_ESC}[?2001l${_ESC}[?2002l${_ESC}[?2003l${_ESC}[?9l${_ESC}[0m${_ESC}[2K"
 ```
 
 It restores the terminal to a comparatively usable state after each
-command, in case something crashes in an ugly state.
+command, in case something crashes in an ugly state.  It stops things like mouse
+movement spamming the input with control codes.
 
 ### get current git hash faster
 
@@ -205,7 +212,8 @@ when I'm perusing scrollback I get a clear boundary between output from
 different commands.
 
 ```zsh
-SCROLLBACK_PROMPT="%K{17}%*%v %B%2~$ %b"
+#SCROLLBACK_PROMPT="%F{23}%K{white}%S%*%v%s%K{19}%F{white} %B%2~$ %b%{${_ESC}[3m%}"
+SCROLLBACK_PROMPT="%F{23}🭮%K{white}%S%*%v%s%K{17}🭬%F{white} %B%2~$ %b%{${_ESC}[3m%}"
 SCROLLBACK_PS2="%K{17}%B${PS2} %b"
 SCROLLBACK_PS3="%K{17}%B${PS3} %b"
 SCROLLBACK_PS4="%K{17}%B${PS4} %b"
@@ -247,31 +255,43 @@ idled.
 Here's some of my `~/.config/tmux/tmux.conf`:
 
 ```conf
-set -g @status_bg "#330066"
-set -g @status_fg "#000000"
-set -g @shell_idle "#{==:#{pane_current_command},zsh}"
-set -g @tab_width "18"
-set -g @tab_bg "#{?#{==:#{window_flags},*},cyan,#{?#{E:@shell_idle},blue,green}}"
-set -g @tab_left "#[fg=#{E:@tab_bg},bg=#{@status_bg}]🭮#[fg=#{@status_fg},bg=#{E:@tab_bg}]"
-set -g @tab_prefix "#{p1:window_flags}#I┊"
-set -g @tab_title "#{=/#{?#{E:@shell_idle},-,}#{@tab_width}/… :pane_title}"
-set -g @tab_right "#[fg=#{@status_bg},reverse]🭬"
-set -g @git_summary "#(~/.config/scripts/gitsummary.sh #{pane_current_path})"
-set -g @git_state "#[bg=red,fg=white]#(~/.config/scripts/gitstate.sh #{pane_current_path})#[default]"
-set -g @pts "#[fg=blue,reverse]🭡#[default,bg=blue]#{s|/dev/| |:pane_tty} "
+set-window-option -g mouse on
+set-option -g set-titles on
+set -g set-titles-string "tmux:#{session_alerts}:#S:#I #T"
 
-set -g status-left " #S#[fg=#{@status_bg},reverse]🭐 "
-set -g status-right "#[fg=#{@status_bg},reverse]🭅#[default]#{E:@git_summary}#{E:@git_state}#{E:@pts}"
-set -g status-right-length 50
-set -g window-status-style "bg=green,fg=#{@status_fg},fill=#{@status_bg}"
-set -g window-status-current-style "bg=cyan,fg=#{@status_fg},fill=#{@status_bg}"
-set -g window-status-format "#{E:@tab_left}#{E:@tab_prefix}#{E:@tab_title}#{E:@tab_right}"
+#bind-key -T copy-mode-vi C-] switch-client '#(~/.config/scripts/tmuxfind "#{copy_cursor_word}")'
+#https://www.nerdfonts.com/cheat-sheet
+
+set -g @status_tint "#330066"
+set -g @tab_length "16"
+
+set-hook -g session-created 'run-shell "tmux set -t #D @status_tint \"##$(echo "#h#S" | sha1sum | cut -c-6 | tr a-f 2-7)\""'
+
+set -g @git_summary "#(~/.config/scripts/gitsummary.sh #{pane_current_path})"
+set -g @git_state "#[bg=red fg=white]#(~/.config/scripts/gitstate.sh #{pane_current_path})#[default]"
+
+set -g @term_idle "#{==:#{pane_current_command},zsh}"
+
+set -g status-left-length 50
+set -g status-left " #S#{E:@git_summary}#{E:@git_state}#[default fg=#{@status_tint} reverse]🭐"
+set -g status-right "#[fg=#{@status_tint} reverse] 🭅#[default]#{s|/dev/||:pane_tty} "
+
+set -g status-style "bg=#77aa66 fg=black"
+set -g window-status-style "#{E:status-style}"
+set -g window-status-current-style "bg=#66aaff fg=black"
+
+set -g @tab_state "#[bg=#{@status_tint} fg=white] #{p1:window_flags}#I#[default]"
+#set -g @tab_left "#[default fg=#{@status_tint} reverse]#[default]"
+set -g @tab_left "#[default fg=#{@status_tint} reverse]🭮#[default]"
+set -g @tab_title "#[#{?#{E:@term_idle},italics,}]#{=/#{?#{E:@term_idle},-,}#{@tab_length}/…:pane_title}"
+#set -g @tab_right "#[default fg=#{@status_tint} reverse fill=#{@status_tint}]"
+set -g @tab_right "#[default fg=#{@status_tint} reverse fill=#{@status_tint}]🭬"
+
+set -g window-status-format "#{E:@tab_state}#{E:@tab_left}#{E:@tab_title}#{E:@tab_right}"
 set -g window-status-current-format "#{E:window-status-format}"
 set -g window-status-separator ""
 
-bind -n MouseDown1StatusLeft choose-tree -s
-
-set-hook -g session-created 'run-shell "tmux set -t #D @status_bg \"##$(echo "#h#S" | sha1sum | cut -c-6)\""'
+bind-key -n MouseDown1StatusLeft choose-tree -s
 
 bind '"' split-window -c "#{pane_current_path}"
 bind % split-window -h -c "#{pane_current_path}"
@@ -287,14 +307,13 @@ First, 'user options' are a thing, where any option name beginning with
 `@` is available for personal use:
 
 ```conf
-set -g @status_bg "#330066"
-set -g @status_fg "#000000"
-set -g @tab_width "18"
+set -g @status_tint "#330066"
+set -g @tab_length "16"
 ```
 
-These are expanded in other places using `#{@tab_width}`.  If the
+These are expanded in other places using `#{@tab_length}`.  If the
 option contains more to expand, it can be referenced with, eg.,
-`#{E:@shell_idle}`.
+`#{E:@term_idle}`.
 
 ### Detecting an idle shell
 
@@ -302,7 +321,7 @@ If a pane was running a command but has gone back to the shell (ie., is
 now idle), that's occasionally worth knowing:
 
 ```conf
-set -g @shell_idle "#{==:#{pane_current_command},zsh}"
+set -g @term_idle "#{==:#{pane_current_command},zsh}"
 ```
 
 This checks to see if tmux sees the current task as `zsh`.  If it is
@@ -311,15 +330,15 @@ Otherwise something is [probably] running.
 
 This will expand to 0 or 1, to be used in other conditionals.
 
-### Recolouring idle tabs
+### Highlighting idle tabs
 
 ```conf
-set -g @tab_bg "#{?#{==:#{window_flags},*},cyan,#{?#{E:@shell_idle},blue,green}}"
+[...] #[#{?#{E:@term_idle},italics,}] [...]
 ```
 
-This returns a colour to use as the background for each tab in the status bar.
-Cyan for the tab you're looking at, green for a busy tab, and blue for an idle
-tab.
+This patch, used inside `@tab_title`, returns switches the font to italic if the
+terminal appears to be idle, making it slightly easier to see when a comand has
+completed.
 
 ### box-drawing characters for visual separation
 
@@ -330,15 +349,15 @@ the results aren't all that pretty I still find it easier to read.
 
 What I've done here is put some triangles on the edges of the tabs
 matching the background colour of the tab, to turn them from rectangles
-into hexagons:
+into hexagons (or pills in the commented-out versions which need powerline
+installed):
 
 ```conf
-set -g @tab_left "#[fg=#{E:@tab_bg},bg=#{@status_bg}]🭮#[fg=#{@status_fg},bg=#{E:@tab_bg}]"
-set -g @tab_right "#[fg=#{@status_bg},reverse]🭬"
+#set -g @tab_left "#[default fg=#{@status_tint} reverse]#[default]"
+#set -g @tab_right "#[default fg=#{@status_tint} reverse fill=#{@status_tint}]"
+set -g @tab_left "#[default fg=#{@status_tint} reverse]🭮#[default]"
+set -g @tab_right "#[default fg=#{@status_tint} reverse fill=#{@status_tint}]🭬"
 ```
-
-The left part also establishes the background colour for the main body
-of the tab.
 
 ### Window status and index
 
@@ -353,7 +372,7 @@ lightest [box-drawing character][] I could find which reaches the full
 height of the space.
 
 ```conf
-set -g @tab_prefix "#{p1:window_flags}#I┊"
+set -g @tab_state "#[bg=#{@status_tint} fg=white] #{p1:window_flags}#I#[default]"
 ```
 
 ### Cropping tab title to a maximum length on the proper side
@@ -362,7 +381,7 @@ I don't want long window titles to produce oversized tabs, so I truncate
 them:
 
 ```conf
-set -g @tab_title "#{=/#{?#{E:@shell_idle},-,}#{@tab_width}/… :pane_title}"
+set -g @tab_title "#[#{?#{E:@term_idle},italics,}]#{=/#{?#{E:@term_idle},-,}#{@tab_length}/…:pane_title}"
 ```
 
 When zsh is waiting for more input it sets the window title to the
@@ -395,8 +414,8 @@ And that script looks like:
 set -e
 cd "$1"
 if git rev-parse 2> /dev/null ; then
-    echo -n "$(git rev-parse --abbrev-ref HEAD)"
-    git log --format=%cr -n2 --reverse . | head -n1 | sed -ne 's/ \(.*\) \(w\|m\|y\)\(eeks\|onths\|ears\) ago/ 👻\1\2👻/p'
+    echo -n " $(git rev-parse --abbrev-ref HEAD) "
+    git log --format=%cr -n2 --reverse . | head -n1 | sed -ne 's/\(.*\) \(w\|m\|y\)\(eeks\|onths\|ears\) ago/ 👻\1\2👻 /p'
 fi
 ```
 
@@ -409,7 +428,7 @@ abandoned and I'm looking in the wrong place.
 Then there's the state that git is in:
 
 ```conf
-set -g @git_state "#[bg=red,fg=white]#(~/.config/scripts/gitstate.sh #{pane_current_path})#[default]"
+set -g @git_state "#[bg=red fg=white]#(~/.config/scripts/gitstate.sh #{pane_current_path})#[default]"
 ```
 
 This is normally zero-width, so we don't have to deal with a bright red
@@ -443,12 +462,6 @@ fi
 echo "$r"
 ```
 
-### Pseudo-terminal in the status bar
-
-I also print the pts on the status bar for historical reasons.  Mostly
-in case something gets hung up in an awkward way and I need to know
-which commands were running in that pane.
-
 ```conf
 set -g @pts "#[fg=blue,reverse]🭡#[default,bg=blue]#{s|/dev/| |:pane_tty} "
 ```
@@ -458,17 +471,22 @@ set -g @pts "#[fg=blue,reverse]🭡#[default,bg=blue]#{s|/dev/| |:pane_tty} "
 Those user settings are then stitched together into the actual
 configuration settings:
 ```conf
-set -g status-left " #S#[fg=#{@status_bg},reverse]🭐 "
-set -g status-right "#[fg=#{@status_bg},reverse]🭅#[default]#{E:@git_summary}#{E:@git_state}#{E:@pts}"
-set -g status-right-length 50
-set -g window-status-style "bg=green,fg=#{@status_fg},fill=#{@status_bg}"
-set -g window-status-current-style "bg=cyan,fg=#{@status_fg},fill=#{@status_bg}"
-set -g window-status-format "#{E:@tab_left}#{E:@tab_prefix}#{E:@tab_title}#{E:@tab_right}"
+set -g status-left " #S#{E:@git_summary}#{E:@git_state}#[default fg=#{@status_tint} reverse]🭐"
+set -g status-right "#[fg=#{@status_tint} reverse] 🭅#[default]#{s|/dev/||:pane_tty} "
+set -g status-left-length 50
+
+set -g status-style "bg=#77aa66 fg=black"
+set -g window-status-style "#{E:status-style}"
+set -g window-status-current-style "bg=#66aaff fg=black"
+
+set -g window-status-format "#{E:@tab_state}#{E:@tab_left}#{E:@tab_title}#{E:@tab_right}"
 set -g window-status-current-format "#{E:window-status-format}"
 set -g window-status-separator ""
 ```
 
-I think in previous versions of tmux I needed to pass `-F` to set those style options, but by not doing that you can update the values dynamically, which is fun.
+I think in previous versions of tmux I needed to pass `-F` to set those style
+options, but by not doing that you can update the values dynamically, which is
+fun.
 
 ### A mouse-clickable session selector
 
@@ -485,7 +503,7 @@ To take the hash of the host and session names, and cut that down to six
 hex digits to make a random colour on a per-session basis:
 
 ```conf
-set-hook -g session-created 'run-shell "tmux set -t #D @status_bg \"##$(echo "#h#S" | sha1sum | cut -c-6)\""'
+set-hook -g session-created 'run-shell "tmux set -t #D @status_tint \"##$(echo "#h#S" | sha1sum | cut -c-6 | tr a-f 2-7)\""'
 ```
 
 ### Create new windows in current working directory
@@ -517,8 +535,10 @@ tmux saveb - | ...
 Other references:
 * [tmux format strings][]
 * [box-drawing characters][]
+* [Nerd Font cheat sheet][]
 
 [tmux]: <https://github.com/tmux/tmux/wiki>
 [zsh]: <https://www.zsh.org/>
 [tmux format strings]: <https://github.com/tmux/tmux/wiki/Formats>
 [box-drawing characters]: <https://en.wikipedia.org/wiki/Box-drawing_characters>
+[Nerd Font cheat sheet]: <https://www.nerdfonts.com/cheat-sheet>
