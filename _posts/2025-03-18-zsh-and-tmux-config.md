@@ -532,6 +532,12 @@ for piping into and out of the clipboard are:
 tmux saveb - | ...
 ```
 
+
+TODO:
+* Proper mouse selection which restores previous copy state.
+* Correct handling of bracketed paste in zsh despite spurious leader characters.
+* Trapping signal exits from shell (as when OOM happens) and saving the pane for review (distinct from keep-on-error which stops for anything).
+
 Other references:
 * [tmux format strings][]
 * [box-drawing characters][]
