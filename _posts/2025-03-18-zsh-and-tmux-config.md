@@ -83,6 +83,68 @@ function set-scrollback-prompt() {
     zle .accept-line
 }
 zle -N accept-line set-scrollback-prompt
+
+autoload -Uz promptinit
+promptinit
+prompt adam1
+
+autoload -Uz compinit
+compinit
+
+# Use emacs keybindings even when EDITOR is set to vi
+bindkey -e
+bindkey "^[[1;5C" forward-word
+bindkey "^[[1;5D" backward-word
+
+setopt HIST_IGNORE_ALL_DUPS
+setopt HIST_IGNORE_SPACE
+setopt INC_APPEND_HISTORY
+setopt COMPLETE_IN_WORD
+
+KEYTIMEOUT=1000
+function noop() {:}
+zle -N noop
+bindkey '^X' noop
+bindkey '\e' redisplay
+bindkey '\e[' noop
+bindkey '\e[1' noop
+bindkey '\e[1;' noop
+bindkey '\e[1;5' noop
+bindkey '\e[2' noop
+bindkey '\e[20' noop
+bindkey '\e[200' noop
+bindkey '\e[3' noop
+bindkey '\e[4' noop
+bindkey '\e[O' noop
+
+quoted-insert-timeout() {
+  local char
+  local orig_rbuffer="$RBUFFER"
+  RBUFFER="^$RBUFFER"
+  zle -R
+
+  if read -k 1 -t 1 char </dev/tty; then
+    RBUFFER="$orig_rbuffer"
+    LBUFFER+="$char"
+  else
+    RBUFFER="$orig_rbuffer"
+  fi
+}
+zle -N quoted-insert-timeout
+bindkey '^V' quoted-insert-timeout
+bindkey '^X\e[200~' bracketed-paste
+bindkey '\e\e[200~' bracketed-paste
+
+export LANG=en_GB.UTF-8
+export LESSCHARSET=utf-8
+export LC_COLLATE=POSIX
+export VISUAL=nvim
+export EDITOR=nvim
+
+PATH="$HOME/bin:$HOME/.venv/bin:${PATH//$HOME\/bin:}"
+
+alias ls="ls --color=auto"
+alias grep="grep --color=auto"
 ```
 
 ### Getting aligned on the correct terminal size
@@ -250,17 +312,92 @@ local edits.  The information is collected in `preexec()` to be up to
 date, even if the state was changed in another window while this one
 idled.
 
+### Fixing zsh's incomplete key sequence handling
+
+A not-enjoyable feature of zsh is that if it has a key binding like `abcde` and
+you type `abcd`, it'll sit there and wait for `e` indefinitely.  If you then
+press another key that is not `e` it'll beep at you, and throw it all away.
+
+Consequently if you type `abcd` and then hit a key that emits an escape
+sequence, like arrow keys or if you paste into the terminal with bracketed paste
+enabled, it'll discard the leading escape and dump the rest of the escape
+sequence (and pasted text) raw into the buffer as if you typed it by hand.
+
+Of course you don't bind `abcde` to anything, but there are other bindings
+present by default which have the same effect.  Eg., ^V, ^X, and many things
+beginning with escape.  To ensure that any incomplete prefix does bail out you
+have to bind them all to something:
+
+```zsh
+KEYTIMEOUT=1000
+function noop() {:}
+zle -N noop
+bindkey '^X' noop
+bindkey '\e' redisplay
+bindkey '\e[' noop
+bindkey '\e[1' noop
+bindkey '\e[1;' noop
+bindkey '\e[1;5' noop
+bindkey '\e[2' noop
+bindkey '\e[20' noop
+bindkey '\e[200' noop
+bindkey '\e[3' noop
+bindkey '\e[4' noop
+bindkey '\e[O' noop
+```
+
+And then there's the problem of ^V, which deliberately eats the next character.
+
+```zsh
+quoted-insert-timeout() {
+  local char
+  local orig_rbuffer="$RBUFFER"
+  RBUFFER="^$RBUFFER"
+  zle -R
+
+  if read -k 1 -t 1 char </dev/tty; then
+    RBUFFER="$orig_rbuffer"
+    LBUFFER+="$char"
+  else
+    RBUFFER="$orig_rbuffer"
+  fi
+}
+zle -N quoted-insert-timeout
+bindkey '^V' quoted-insert-timeout
+```
+
+And, belt-and-braces, ensuring that bracketed paste is more robust:
+
+```zsh
+bindkey '^X\e[200~' bracketed-paste
+bindkey '\e\e[200~' bracketed-paste
+```
+
+### Predictable sorting
+
+One thing I cannot bear is sorting things and _still_ not knowing where
+something is, because i18n has decided that some characters don't count, or need
+to appear in a different places depending on the language, or that two
+characters are equivalent so the order can be inconsistent.  Stop that.  It's
+nonsense!
+
+```zsh
+export LC_COLLATE=POSIX
+```
+
 ## tmux configuration
 
 Here's some of my `~/.config/tmux/tmux.conf`:
 
 ```conf
-set-window-option -g mouse on
-set-option -g set-titles on
-set -g set-titles-string "tmux:#{session_alerts}:#S:#I #T"
+# If a pane dies by signal (like OOM kill!) don't close it automatically.
+set -g remain-on-exit failed
+set-hook -g pane-died 'if -F "#{==:#{pane_dead_signal},}" "kill-pane"'
 
-#bind-key -T copy-mode-vi C-] switch-client '#(~/.config/scripts/tmuxfind "#{copy_cursor_word}")'
-#https://www.nerdfonts.com/cheat-sheet
+set-window-option -g mode-keys vi
+set-window-option -g mouse on
+set -g set-titles on
+set -g set-titles-string "tmux:#{session_alerts}:#S:#I #T"
 
 set -g @status_tint "#330066"
 set -g @tab_length "16"
@@ -291,117 +428,58 @@ set -g window-status-format "#{E:@tab_state}#{E:@tab_left}#{E:@tab_title}#{E:@ta
 set -g window-status-current-format "#{E:window-status-format}"
 set -g window-status-separator ""
 
-bind-key -n MouseDown1StatusLeft choose-tree -s
+bind -n MouseDown1StatusLeft choose-tree -s
 
 bind '"' split-window -c "#{pane_current_path}"
 bind % split-window -h -c "#{pane_current_path}"
 bind c new-window -c "#{pane_current_path}"
+
+source-file mouse.conf
 ```
 
 Refer to the [tmux format strings][] documentation for details, but what
 follows is a brief description of each part.
 
+### Catching crashed shells
+
+Sometimes something I'm running will be OOM killed, and a fun thing about that
+is that it usually kills zsh along with it.  When zsh goes tmux closes the pane.
+There's `remain-on-exit failed` but that's any non-zero exit code, which is too
+noisy.  The trick is to hold on to the pane only if it died with an unhandled
+signal.
+
+```conf
+set -g remain-on-exit failed
+set-hook -g pane-died 'if -F "#{==:#{pane_dead_signal},}" "kill-pane"'
+```
+
 ### User options in tmux
 
-First, 'user options' are a thing, where any option name beginning with
-`@` is available for personal use:
+So 'user options' are a thing, where any option name beginning with `@` is
+available for personal use:
 
 ```conf
 set -g @status_tint "#330066"
 set -g @tab_length "16"
 ```
 
-These are expanded in other places using `#{@tab_length}`.  If the
-option contains more to expand, it can be referenced with, eg.,
-`#{E:@term_idle}`.
+These are expanded in other places using `#{@tab_length}`.  If the option
+contains more to expand, it can be referenced with, eg., `#{E:@term_idle}`.
 
-### Detecting an idle shell
+### Unique, per-session status bar colours
 
-If a pane was running a command but has gone back to the shell (ie., is
-now idle), that's occasionally worth knowing:
-
-```conf
-set -g @term_idle "#{==:#{pane_current_command},zsh}"
-```
-
-This checks to see if tmux sees the current task as `zsh`.  If it is
-then that means it's [probably] just waiting for command input.
-Otherwise something is [probably] running.
-
-This will expand to 0 or 1, to be used in other conditionals.
-
-### Highlighting idle tabs
+To take the hash of the host and session names, and cut that down to six
+hex digits to make a random colour on a per-session basis:
 
 ```conf
-[...] #[#{?#{E:@term_idle},italics,}] [...]
+set-hook -g session-created 'run-shell "tmux set -t #D @status_tint \"##$(echo "#h#S" | sha1sum | cut -c-6 | tr a-f 2-7)\""'
 ```
-
-This patch, used inside `@tab_title`, returns switches the font to italic if the
-terminal appears to be idle, making it slightly easier to see when a comand has
-completed.
-
-### box-drawing characters for visual separation
-
-I'm not generally into console bling, but I found that having all the
-separators be rectangular character cell edges made things harder to
-read than if I used [different shapes][box-drawing characters].  Even if
-the results aren't all that pretty I still find it easier to read.
-
-What I've done here is put some triangles on the edges of the tabs
-matching the background colour of the tab, to turn them from rectangles
-into hexagons (or pills in the commented-out versions which need powerline
-installed):
-
-```conf
-#set -g @tab_left "#[default fg=#{@status_tint} reverse]#[default]"
-#set -g @tab_right "#[default fg=#{@status_tint} reverse fill=#{@status_tint}]"
-set -g @tab_left "#[default fg=#{@status_tint} reverse]🭮#[default]"
-set -g @tab_right "#[default fg=#{@status_tint} reverse fill=#{@status_tint}]🭬"
-```
-
-### Window status and index
-
-There's a window-flags string showing a few things, like `!` for an
-alarm state.  Apparently I saw need to pad this to one character to
-stabilise the tab size, suggesting that at some point it was dynamic in
-length.  This doesn't seem to be necessary anymore, but there it is.
-Is it ever longer?  I've never noticed that.
-
-Then the window index #I, then a separator character.  I went with the
-lightest [box-drawing character][] I could find which reaches the full
-height of the space.
-
-```conf
-set -g @tab_state "#[bg=#{@status_tint} fg=white] #{p1:window_flags}#I#[default]"
-```
-
-### Cropping tab title to a maximum length on the proper side
-
-I don't want long window titles to produce oversized tabs, so I truncate
-them:
-
-```conf
-set -g @tab_title "#[#{?#{E:@term_idle},italics,}]#{=/#{?#{E:@term_idle},-,}#{@tab_length}/…:pane_title}"
-```
-
-When zsh is waiting for more input it sets the window title to the
-current working directory.  I don't want that to be `/home/...` for
-every window, so it's better to truncate from the left.
-
-When a command is running, that becomes the window title, and the
-essential information there is probably the first word (the command), so
-I want to truncate from the right.  One hopes truncation doesn't go so
-far as to create dozens of tabs named simply `vim ...`.
-
-The difference in tmux format specifiers is expressed as whether or not
-the crop length has a negative prefix on it, as shown above.
 
 ### Git information in tmux status bar
 
-I prefer my git status in my tmux status bar.  Mostly because the
-handling of slow commands is better, but also because it's still
-relevant not just at the prompt but also while I'm editing files or
-whatever.
+I prefer my git status in my tmux status bar.  Mostly because the handling of
+slow commands is better in tmux than in the shell, but also because it's still
+relevant not just at the prompt but also while I'm editing files or whatever.
 
 ```conf
 set -g @git_summary "#(~/.config/scripts/gitsummary.sh #{pane_current_path})"
@@ -462,18 +540,94 @@ fi
 echo "$r"
 ```
 
+### Detecting an idle shell
+
+If a pane was running a command but has gone back to the shell (ie., is
+now idle), that's occasionally worth knowing:
+
 ```conf
-set -g @pts "#[fg=blue,reverse]🭡#[default,bg=blue]#{s|/dev/| |:pane_tty} "
+set -g @term_idle "#{==:#{pane_current_command},zsh}"
 ```
+
+This checks to see if tmux sees the current task as `zsh`.  If it is
+then that means it's [probably] just waiting for command input.
+Otherwise something is [probably] running.
+
+This will expand to 0 or 1, to be used in other conditionals.  Like so:
+
+```conf
+[...] #[#{?#{E:@term_idle},italics,}] [...]
+```
+
+This patch, used inside `@tab_title`, returns switches the font to italic if the
+terminal appears to be idle, making it slightly easier to see when a comand has
+completed.
+
+### Window status and index
+
+There's a window-flags string showing a few things, like `!` for an
+alarm state.  Apparently I saw need to pad this to one character to
+stabilise the tab size, suggesting that at some point it was dynamic in
+length.  This doesn't seem to be necessary anymore, but there it is.
+Is it ever longer?  I've never noticed that.
+
+Then the window index #I, then a separator character.  I went with the
+lightest [box-drawing character][] I could find which reaches the full
+height of the space.
+
+```conf
+set -g @tab_state "#[bg=#{@status_tint} fg=white] #{p1:window_flags}#I#[default]"
+```
+
+### box-drawing characters for visual separation
+
+I'm not generally into console bling, but I found that having all the
+separators be rectangular character cell edges made things harder to
+read than if I used [different shapes][box-drawing characters].  Even if
+the results aren't all that pretty I still find it easier to read.
+
+What I've done here is put some triangles on the edges of the tabs
+matching the background colour of the tab, to turn them from rectangles
+into hexagons (or pills in the commented-out versions which need powerline
+installed):
+
+```conf
+#set -g @tab_left "#[default fg=#{@status_tint} reverse]#[default]"
+#set -g @tab_right "#[default fg=#{@status_tint} reverse fill=#{@status_tint}]"
+set -g @tab_left "#[default fg=#{@status_tint} reverse]🭮#[default]"
+set -g @tab_right "#[default fg=#{@status_tint} reverse fill=#{@status_tint}]🭬"
+```
+
+### Cropping tab title to a maximum length on the proper side
+
+I don't want long window titles to produce oversized tabs, so I truncate
+them:
+
+```conf
+set -g @tab_title "#[#{?#{E:@term_idle},italics,}]#{=/#{?#{E:@term_idle},-,}#{@tab_length}/…:pane_title}"
+```
+
+When zsh is waiting for more input it sets the window title to the
+current working directory.  I don't want that to be `/home/...` for
+every window, so it's better to truncate from the left.
+
+When a command is running, that becomes the window title, and the
+essential information there is probably the first word (the command), so
+I want to truncate from the right.  One hopes truncation doesn't go so
+far as to create dozens of tabs named simply `vim ...`.
+
+The difference in tmux format specifiers is expressed as whether or not
+the crop length has a negative prefix on it, as shown above.
 
 ### Stitching it all together
 
 Those user settings are then stitched together into the actual
 configuration settings:
+
 ```conf
+set -g status-left-length 50
 set -g status-left " #S#{E:@git_summary}#{E:@git_state}#[default fg=#{@status_tint} reverse]🭐"
 set -g status-right "#[fg=#{@status_tint} reverse] 🭅#[default]#{s|/dev/||:pane_tty} "
-set -g status-left-length 50
 
 set -g status-style "bg=#77aa66 fg=black"
 set -g window-status-style "#{E:status-style}"
@@ -484,10 +638,6 @@ set -g window-status-current-format "#{E:window-status-format}"
 set -g window-status-separator ""
 ```
 
-I think in previous versions of tmux I needed to pass `-F` to set those style
-options, but by not doing that you can update the values dynamically, which is
-fun.
-
 ### A mouse-clickable session selector
 
 ```conf
@@ -497,23 +647,253 @@ bind -n MouseDown1StatusLeft choose-tree -s
 This makes it so that I can click that session name in status-left,
 and get a list of sessions to choose from:
 
-### Unique, per-session status bar colours
-
-To take the hash of the host and session names, and cut that down to six
-hex digits to make a random colour on a per-session basis:
-
-```conf
-set-hook -g session-created 'run-shell "tmux set -t #D @status_tint \"##$(echo "#h#S" | sha1sum | cut -c-6 | tr a-f 2-7)\""'
-```
-
 ### Create new windows in current working directory
 
 It generally works better for me to have new shells start out in the
 working directory of the shell I'm looking at:
+
 ```conf
 bind '"' split-window -c "#{pane_current_path}"
 bind % split-window -h -c "#{pane_current_path}"
 bind c new-window -c "#{pane_current_path}"
+```
+
+### Better mouse-based clipboard management
+
+Mouse clipboard handling in tmux is maddening.  If you're in copy mode and you
+use the mouse to select something it drops out, and you lose your place, or if
+you fix that then you get stuck in copy mode after trying to copy from the pane.
+
+Correct behaviour needs more code.  A lot more code.
+
+```conf
+source-file mouse.conf
+```
+
+Here's `mouse.conf`:
+
+```conf
+set -g set-clipboard on
+
+# True when a root-table mouse event is not ours to turn into a
+# selection: the pane is in some mode, or the application in it
+# asked for mouse reporting (mouse_any_flag). The handler then
+# forwards the event with send -M instead.
+%hidden SEL_FORWARD="#{||:#{pane_in_mode},#{mouse_any_flag}}"
+%hidden SEL_LEAVE="#{!=:#{@sel_origin},1}"
+%hidden SEL_CLEAR="set -p @sel_origin '' ; set -p @sel_mode '' ; set -p @sel_released ''"
+
+# ------------------------------------------------------------------
+# Shared endings
+# ------------------------------------------------------------------
+
+# Release after a drag: copy, leave copy mode unless the gesture
+# started there, clear state.
+set -s command-alias[100] 'sel-finish=
+    send -X copy-selection
+    if -Ft= "$SEL_LEAVE" { send -X cancel }
+    run -C "$SEL_CLEAR"
+'
+
+set -s command-alias[101] 'sel-enter=
+    run -C "$SEL_CLEAR"
+    send -X copy-selection-and-cancel
+'
+
+# ------------------------------------------------------------------
+# Plain click: clear any stale gesture state, otherwise default.
+# ------------------------------------------------------------------
+
+set -s command-alias[102] 'sel-down-root=
+    selectp -t=
+    run -C "$SEL_CLEAR"
+    send -M
+'
+
+set -s command-alias[103] 'sel-down-copy=
+    selectp -t=
+    run -C "$SEL_CLEAR"
+'
+
+# ------------------------------------------------------------------
+# Plain drag.
+# Root table: if the pane is already in a mode, or the application
+# wants mouse events, forward the event. Otherwise this gesture
+# starts outside copy mode, so record that and enter it.
+# Copy tables: a drag with no gesture in progress started in
+# scrollback, so record that and begin a character selection.
+# A drag with a gesture in progress needs nothing here; tmux
+# extends the existing selection itself.
+# ------------------------------------------------------------------
+
+set -s command-alias[104] 'sel-drag-root=
+    if -Ft= "$SEL_FORWARD" { send -M } {
+        set -pt= @sel_origin 0
+        set -pt= @sel_mode char
+        copy-mode -MH
+    }
+'
+
+set -s command-alias[105] 'sel-drag-copy=
+    selectp -t=
+    if -F "#{==:#{@sel_mode},}" {
+        set -p @sel_origin 1
+        set -p @sel_mode char
+        send -X begin-selection
+    } {
+        set -p @sel_released ""
+    }
+'
+
+# ------------------------------------------------------------------
+# Double-click. SecondClick fires on the second press, before any
+# drag, which is what makes word-granular dragging possible.
+# ------------------------------------------------------------------
+
+set -s command-alias[106] 'sel-second-root=
+    selectp -t=
+    if -F "$SEL_FORWARD" { send -M } {
+        set -p @sel_origin 0
+        set -p @sel_mode word
+        set -p @sel_released ""
+        copy-mode -H
+        send -X select-word
+        send -X begin-selection
+    }
+'
+
+set -s command-alias[107] 'sel-second-copy=
+    selectp -t=
+    set -p @sel_origin 1
+    set -p @sel_mode word
+    set -p @sel_released ""
+    send -X select-word
+    send -X begin-selection
+'
+
+# ------------------------------------------------------------------
+# Triple-click. In the copy tables the origin is only set if this
+# gesture has not already recorded one, because a triple-click
+# that began as a double-click outside copy mode must still leave
+# on release.
+# ------------------------------------------------------------------
+
+set -s command-alias[108] 'sel-triple-root=
+    selectp -t=
+    if -F "$SEL_FORWARD" { send -M } {
+        set -p @sel_origin 0
+        set -p @sel_mode line
+        set -p @sel_released ""
+        copy-mode -H
+        send -X select-line
+        send -X begin-selection
+    }
+'
+
+set -s command-alias[109] 'sel-triple-copy=
+    selectp -t=
+    if -F "#{==:#{@sel_origin},}" {
+        set -p @sel_origin 1
+    }
+    set -p @sel_mode line
+    set -p @sel_released ""
+    send -X select-line
+    send -X begin-selection
+'
+
+# ------------------------------------------------------------------
+# DoubleClick timer. In copy mode, rendezvous with MouseUp:
+# copy if already released, otherwise mark @sel_released=timer
+# so the eventual release copies.
+# ------------------------------------------------------------------
+
+set -s command-alias[110] 'sel-double-root=
+    if -Ft= "$SEL_FORWARD" { send -M }
+'
+
+set -s command-alias[111] 'sel-double-copy=
+    if -Ft= "#{==:#{@sel_released},1}" {
+        send -X copy-selection
+        if -Ft= "$SEL_LEAVE" { send -X cancel }
+        run -C "$SEL_CLEAR"
+    } {
+        if -Ft= "#{==:#{@sel_mode},word}" {
+            set -pt= @sel_released timer
+        }
+    }
+'
+
+# ------------------------------------------------------------------
+# Release without dragging.
+# Root table: a gesture state here is stale, clear it; otherwise
+# forward the release to a mouse-aware application.
+# Copy tables: a word selection is marked released for the timer
+# handler above; a line selection copies immediately, since no
+# further click can upgrade it.
+# ------------------------------------------------------------------
+
+set -s command-alias[112] 'sel-up-root=
+    if -Ft= "#{@sel_mode}" {
+        run -C "$SEL_CLEAR"
+    } {
+        if -Ft= "#{mouse_any_flag}" { send -M }
+    }
+'
+
+set -s command-alias[113] 'sel-up-copy=
+    if -Ft= "#{==:#{@sel_mode},word}" {
+        if -Ft= "#{==:#{@sel_released},timer}" {
+            send -X copy-selection
+            if -Ft= "$SEL_LEAVE" { send -X cancel }
+            run -C "$SEL_CLEAR"
+        } {
+            set -pt= @sel_released 1
+        }
+    } {
+        if -Ft= "#{==:#{@sel_mode},line}" {
+            send -X copy-selection
+            if -Ft= "$SEL_LEAVE" { send -X cancel }
+            run -C "$SEL_CLEAR"
+        }
+    }
+'
+
+set-hook -g pane-mode-changed[100] 'if -F "#{==:#{pane_in_mode},0}" { run -C "$SEL_CLEAR" }'
+
+# ------------------------------------------------------------------
+# Bindings: one per handler, nothing composed here.
+# The vi and emacs copy tables share handlers.
+# ------------------------------------------------------------------
+
+bind -n MouseDown1Pane sel-down-root
+bind -T copy-mode-vi MouseDown1Pane sel-down-copy
+bind -T copy-mode MouseDown1Pane sel-down-copy
+
+bind -n MouseDrag1Pane sel-drag-root
+bind -T copy-mode-vi MouseDrag1Pane sel-drag-copy
+bind -T copy-mode MouseDrag1Pane sel-drag-copy
+
+bind -n SecondClick1Pane sel-second-root
+bind -T copy-mode-vi SecondClick1Pane sel-second-copy
+bind -T copy-mode SecondClick1Pane sel-second-copy
+
+bind -n TripleClick1Pane sel-triple-root
+bind -T copy-mode-vi TripleClick1Pane sel-triple-copy
+bind -T copy-mode TripleClick1Pane sel-triple-copy
+
+bind -n DoubleClick1Pane sel-double-root
+bind -T copy-mode-vi DoubleClick1Pane sel-double-copy
+bind -T copy-mode DoubleClick1Pane sel-double-copy
+
+bind -n MouseUp1Pane sel-up-root
+bind -T copy-mode-vi MouseUp1Pane sel-up-copy
+bind -T copy-mode MouseUp1Pane sel-up-copy
+
+bind -T copy-mode-vi MouseDragEnd1Pane sel-finish
+bind -T copy-mode MouseDragEnd1Pane sel-finish
+
+bind -T copy-mode-vi Enter sel-enter
+bind -T copy-mode Enter sel-enter
 ```
 
 ## A couple of other notes
@@ -532,11 +912,6 @@ for piping into and out of the clipboard are:
 tmux saveb - | ...
 ```
 
-
-TODO:
-* Proper mouse selection which restores previous copy state.
-* Correct handling of bracketed paste in zsh despite spurious leader characters.
-* Trapping signal exits from shell (as when OOM happens) and saving the pane for review (distinct from keep-on-error which stops for anything).
 
 Other references:
 * [tmux format strings][]
